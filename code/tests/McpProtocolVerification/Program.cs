@@ -34,6 +34,12 @@ Check(response.GetProperty("result").GetProperty("protocolVersion").GetString() 
 var release = typeof(Program).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()!.InformationalVersion.Split('+')[0];
 Check(response.GetProperty("result").GetProperty("serverInfo").GetProperty("version").GetString() == release
     && DiagnosticLog.ExportText().Contains("\nVersion: " + release + "\n"), "serverInfo and the shared log header carry the whole release version");
+// macOS: the drawing asked for and the one the pet window got (RenderingReady), on its own header line under Version;
+// a value outside the token list is written as "other".
+DiagnosticLog.SetRendering("default", "opengl");
+Check(DiagnosticLog.ExportText().Contains("\nVersion: " + release + "\nRendering: default/opengl\nOS: "), "The log header names the window drawing");
+DiagnosticLog.SetRendering("vulkan", "metal");
+Check(DiagnosticLog.ExportText().Contains("\nRendering: other/metal\n"), "An unknown drawing name is written as other in the log header");
 var instructions = response.GetProperty("result").GetProperty("instructions").GetString()!;
 Check(instructions.Contains("user_message"), "Handshake explains input event handling");
 Check(instructions.Contains("user_returned"), "Handshake names the user_returned event");
@@ -107,6 +113,12 @@ Check(new[] { "CloudProvider", "ClaudeModel", "OpenAiModel", "GeminiModel", "Clo
     && new[] { "ClaudeApiKeyProtected", "OpenAiApiKeyProtected", "GeminiApiKeyProtected" }.All(name => ControlTools.RefusedSetting(name, true).StartsWith("API Key 與授權碼")),
     "The cloud model settings are the user's, and the cloud API keys are never written by MCP");
 Check(ControlTools.SettingNames.Contains("ShowOnAllSpaces") == OperatingSystem.IsMacOS(), "ShowOnAllSpaces is writable on macOS only");
+// macOS: 高畫質動畫 and 繪圖方式 are the user's (the drawing applies only from the next start); get_settings shows them.
+Check(new[] { "HighQualityAnimation", "MacRendering" }.All(name => ControlTools.RefusedSetting(name, false) == "高畫質動畫與繪圖方式只能由使用者在 macOS 版的設定中修改。"
+    && !ControlTools.SettingNames.Contains(name)
+    && tools.Single(t => t.GetProperty("name").GetString() == "get_settings").GetProperty("description").GetString()!.Contains(name)
+    && tools.Single(t => t.GetProperty("name").GetString() == "update_settings").GetProperty("description").GetString()!.Contains(name)),
+    "The Mac's HD animation and drawing settings are refused with their reason and named read-only");
 // Claude Code, Codex CLI and Gemini CLI on an API Key are the user's switches alone; get_settings names them read-only.
 string settingsSchemaText = tools.Single(t => t.GetProperty("name").GetString() == "update_settings").GetProperty("inputSchema").GetProperty("properties")
     .GetProperty("settings").GetProperty("description").GetString()!;

@@ -39,8 +39,41 @@ internal static class Program
 #endif
         Directory.CreateDirectory(directory); Environment.CurrentDirectory = directory;
         if (OperatingSystem.IsMacOS()) ImportLoginPath();
+#if COMPANION_MAC
+        Rendering = Environment.GetEnvironmentVariable("BIGBLUEFISH_RENDERING") is { Length: > 0 } forced ? RenderingChoice(forced) : StoredRendering();
+#endif
         Build().StartWithClassicDesktopLifetime(args);
     }
+#if COMPANION_MAC
+    // The drawing chosen in the settings (CompanionPreferences.MacRendering), or BIGBLUEFISH_RENDERING for tests and
+    // measurements, read before Avalonia starts; the full preferences are read later by the window (reading them here
+    // would also read the keychain twice). A second copy that only says the fish is already running keeps the default.
+    internal static string Rendering = "";
+    static string StoredRendering()
+    {
+        foreach (var file in new[] { "preferences.json", "preferences.json.bak" })
+            try
+            {
+                using var json = System.Text.Json.JsonDocument.Parse(File.ReadAllText(file));
+                // Valid JSON that is not an object (null, [] after a hand edit) is skipped like a broken file: TryGetProperty would throw.
+                if (json.RootElement.ValueKind != System.Text.Json.JsonValueKind.Object) continue;
+                return json.RootElement.TryGetProperty("MacRendering", out var value) && value.ValueKind == System.Text.Json.JsonValueKind.String ? RenderingChoice(value.GetString()!) : "";
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Text.Json.JsonException) { }
+        return "";
+    }
+    // "" is the default, OpenGL; "opengl", which 1.1.5-tw.2's test build stored, means the same.
+    internal static string RenderingChoice(string value) => value is "metal" or "software" ? value : "";
+    // OpenGL first, on every Mac. Avalonia.Native 12.1.4 itself puts Metal first, and with Metal the pet window on an
+    // Apple M3 Max (macOS 15.8.3) now and then showed a frame drawn more than half an hour earlier, and every third frame
+    // a little darker; two days on OpenGL showed neither, and back on Metal it came again (2026-11-30 to 12-03).
+    // Avalonia takes the first mode in the list that starts (once, at start), so a Mac where OpenGL cannot start still
+    // draws on the GPU, through Metal; Software, drawing on the CPU only, ends every list.
+    static AvaloniaNativeRenderingMode[] RenderingModes() => Rendering switch {
+        "metal" => [AvaloniaNativeRenderingMode.Metal, AvaloniaNativeRenderingMode.OpenGl, AvaloniaNativeRenderingMode.Software],
+        "software" => [AvaloniaNativeRenderingMode.Software],
+        _ => [AvaloniaNativeRenderingMode.OpenGl, AvaloniaNativeRenderingMode.Metal, AvaloniaNativeRenderingMode.Software] };
+#endif
     // Finder starts apps with only the system PATH; Agent CLIs installed by npm or Homebrew are on the login shell's PATH.
     // macOS reads it in the background with a hard time limit (MacLoginPath); only the Agent connection waits for it.
     static void ImportLoginPath()
@@ -50,7 +83,11 @@ internal static class Program
 #endif
     }
     public static AppBuilder Build() => AppBuilder.Configure<App>().UsePlatformDetect()
-        .With(new X11PlatformOptions { RenderingMode = [X11RenderingMode.Software] }).WithTaiwanFonts();
+        .With(new X11PlatformOptions { RenderingMode = [X11RenderingMode.Software] })
+#if COMPANION_MAC
+        .With(new AvaloniaNativePlatformOptions { RenderingMode = RenderingModes() })
+#endif
+        .WithTaiwanFonts();
 }
 public sealed class App : Application
 {

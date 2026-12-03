@@ -39,6 +39,9 @@ internal sealed class CompanionPreferences
     // The 1280x720, 60 fps clips through VideoToolbox where the Mac decodes VP9 in hardware; off: the 640x360, 24 fps
     // clips on the CPU, which costs less CPU time in all (fewer frames to hand to the window).
     public bool HighQualityAnimation { get; set; } = true;
+    // How Avalonia draws the windows (Program.RenderingModes), from the next start: "" OpenGL (the default), "metal" or
+    // "software"; Read turns anything else, "opengl" of 1.1.5-tw.2's test build too, into "".
+    public string MacRendering { get; set; } = "";
 #endif
     public bool CheckUpdatesOnStartup { get; set; } = true;
     public bool AgentEnabled { get; set; }
@@ -407,6 +410,9 @@ internal sealed class CompanionPreferences
                     if (!CloudProviders.Contains(s.CloudProvider)) s.CloudProvider = CloudProviders[0];
                     s.ClaudeModel = s.ClaudeModel?.Trim() ?? ""; s.OpenAiModel = s.OpenAiModel?.Trim() ?? ""; s.GeminiModel = s.GeminiModel?.Trim() ?? "";
                     if (!CloudDailyLimitChoices.Contains(s.CloudDailyLimit)) s.CloudDailyLimit = 200;
+#if COMPANION_MAC
+                    s.MacRendering = s.MacRendering is "metal" or "software" ? s.MacRendering : ""; // as Program.RenderingChoice
+#endif
                     return s;
                 }
             }

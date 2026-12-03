@@ -1,6 +1,16 @@
 <!-- Modified by Methrew on 2026-11-15 for the Taiwan Traditional Chinese edition of Bai-Cute/big-blue-fish-desktop-pet 1.1.3, which also takes in acer1204's taiwan-edition fork (Apache-2.0). -->
 # 更新記錄
 
+## 1.1.5-tw.3（台灣繁體中文版）
+
+Mac 版改用 OpenGL 繪製視窗：原本用的是 Avalonia 12.1.4 預設的 Metal。在一台 Apple M3 Max（macOS 15.8.3）上，魚魚偶爾會冒出半小時以前的畫面（例如早就播完的翻轉動作），每三格也有一格比較暗。同一台 Mac 改用 OpenGL 跑了兩天都沒有再出現，切回 Metal 又出現了。原版 1.1.3 的 Mac 版同樣使用 Avalonia 12.1.4 的 Metal。現在每台 Mac 都預設用 OpenGL 繪製桌寵、對話氣泡、輸入框和設定視窗；OpenGL 無法啟動時改用 Metal，再不行才用只靠 CPU 的軟體繪圖。在 M4（macOS 27）上讓 OpenGL 和 Metal 交替各量三輪：高畫質動畫的影格率不變（每輪 30 秒，約每秒 56–60 格），整個 App 的 CPU 用量（每輪 60 秒，一顆核心的百分比）比 Metal 平均多約 3 個百分點，高畫質動畫約 42% 對 40%，相容動畫約 26% 對 23%。
+
+「設定 › 桌寵與顯示」新增「繪圖方式」：OpenGL（預設）、Metal、軟體繪圖（只用 CPU），下方會寫出目前實際使用哪一種。改了之後，要結束魚魚再重新開啟才會套用。在 Metal 上沒有遇到閃爍、想省一點 CPU 時，可以改回 Metal。記錄主控台會在啟動時寫一筆「視窗繪圖方式」；匯出的疑難排解記錄在版本號下方多一行 `Rendering:`，例如 `default/opengl`（前面是設定要求的，後面是實際使用的），回報問題時看得出用的是哪一種。
+
+MCP：`get_settings` 會列出「高畫質動畫」（`HighQualityAnimation`，1.1.3-tw.2 起）和「繪圖方式」（`MacRendering`），這兩項只能讀取。`update_settings` 寫入它們時原本回覆「未知設定」，現在回覆「高畫質動畫與繪圖方式只能由使用者在 macOS 版的設定中修改。」。記錄主控台的設定變更也會記下這兩項，原本不會記「高畫質動畫」。
+
+對話氣泡（1.1.3-tw.2 起）和輸入框（1.1.3-tw.3 起）的 Metal 繪圖區尺寸修正保留下來，選了 Metal、或 OpenGL 無法啟動時仍會用到；OpenGL 每一格都依視窗大小繪製，沒有這個問題。`tools/Verify-MacPackage.py` 改成確認預設使用 OpenGL、對話氣泡長高後 OpenGL 的畫面大小和視窗一致，以及設定頁寫出目前的繪圖方式；Metal 的尺寸修正改在另一輪檢查，這一輪把「繪圖方式」存成 Metal 再啟動。測試模式的 `test-status.json` 多了 `rendering`（例如 `default/opengl|…`，`|` 前面是要求的和實際使用的繪圖方式，後面是視窗裡各檢視和圖層的類別名稱），`surface` 指令也會回報 OpenGL 的畫面大小（`kind` 為 `iosurface`）；環境變數 `BIGBLUEFISH_RENDERING`（`metal`、`software`）可以在測試和量測時指定繪圖方式。
+
 ## 1.1.5-tw.2（台灣繁體中文版）
 
 修正 2026-11-22 在 Windows 11 虛擬機（ARM64，x64 程式經模擬執行）實測 1.1.5-tw.1 的 Windows 測試版時找到的問題，其中兩項是原版就有的。這些修正都在同一台虛擬機上確認過，Mac 版也重新跑過測試與打包檢查。

@@ -20,7 +20,7 @@ public enum DiagnosticEvent
     WeatherRefresh, WeatherCached, WeatherFailed, NewsFetch, NewsSelected, NewsFailed,
     AgentConnecting, AgentConnected, AgentDisconnected, AgentRequest, AgentMaterials, AgentReply,
     AgentCancelled, AgentFailed, AgentPermission, AgentConfiguration, AgentWorkspace, AgentNotice, McpTool,
-    LogExported, LogExportFailed, CaptureVisibility
+    LogExported, LogExportFailed, CaptureVisibility, RenderingReady
 }
 
 public sealed record DiagnosticEntry(long Sequence, DateTimeOffset Time, string Level, string Code, string Message, string Details)
@@ -49,8 +49,10 @@ public static class DiagnosticLog
         + "cloud openai no_key invalid_key forbidden billing rate_limited overloaded model_not_found bad_request refused truncated interrupted network server daily_limit "
         // The Agent's launch profiles: Claude Code, Codex CLI and Gemini CLI on an API Key of the cloud AI service (never the key).
         + "claude-api codex-api gemini-api "
-        // The speech bubble's drawing surface on macOS, found with a size other than the window's and drawn again.
-        + "stale_surface").Split(' ', StringSplitOptions.RemoveEmptyEntries), StringComparer.Ordinal);
+        // The speech bubble's drawing surface on macOS (Metal), found with a size other than the window's and drawn again.
+        + "stale_surface "
+        // macOS: the drawing asked for in the settings (default: OpenGL, then Metal) and the one the pet window got.
+        + "default metal opengl software").Split(' ', StringSplitOptions.RemoveEmptyEntries), StringComparer.Ordinal);
     static readonly HashSet<string> actions = LoadActions();
     static readonly Dictionary<string, string> previousSettings = new();
     static readonly HashSet<string> settingNames = new(("ModelEnabled GpuEnabled PublicInfo ForegroundEnabled StopModelOnBattery HideOnFullscreen HideFromCapture CheckUpdatesOnStartup "
@@ -62,7 +64,7 @@ public static class DiagnosticLog
         + "CloudProvider ClaudeModel OpenAiModel GeminiModel CloudDailyLimit "
         + "BatteryReminder RainReminder DailyBriefing WelcomeBackMinutes EventReminderMinutes "
         // macOS only; on other platforms the preferences have no such property, so it is never observed there.
-        + "ShowOnAllSpaces").Split(' '), StringComparer.Ordinal);
+        + "ShowOnAllSpaces HighQualityAnimation MacRendering").Split(' '), StringComparer.Ordinal);
     static HashSet<string> LoadActions()
     {
         using var stream = typeof(DiagnosticLog).Assembly.GetManifestResourceStream("BuiltinActions.json")!;
@@ -159,10 +161,15 @@ public static class DiagnosticLog
     // (seen on Windows 11, 2026-11-22). Build metadata after "+" is cut off.
     public static string VersionText(Assembly assembly) =>
         (assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion ?? assembly.GetName().Version?.ToString(3) ?? "0.0.0").Split('+')[0];
+    // macOS: "<asked>/<got>" (RenderingReady's kind and state), also in the export's header, as the one entry written at
+    // start leaves the log after some 80 hours of running (32,768 entries at about 400 an hour, 2026-11-30).
+    static string? rendering;
+    public static void SetRendering(string asked, string got) => rendering = Token(asked) + "/" + Token(got);
     public static string ExportText()
     {
         var snapshot = Snapshot();
         return "藍色大肥魚 · 疑難排解記錄\nVersion: " + VersionText(typeof(DiagnosticLog).Assembly)
+            + (rendering == null ? "" : "\nRendering: " + rendering)
             + "\nOS: " + RuntimeInformation.OSDescription + "\nArchitecture: " + RuntimeInformation.ProcessArchitecture
             + "\nRuntime: " + RuntimeInformation.FrameworkDescription + "\nEntries: " + snapshot.Length + "/" + Capacity
             + "\n只包含這次執行的疑難排解中繼資料；資料夾路徑已匿名化。\n\n" + string.Join(Environment.NewLine, snapshot.Select(x => x.ToString())) + Environment.NewLine;
@@ -188,6 +195,6 @@ public static class DiagnosticLog
         DiagnosticEvent.AgentNotice => "Agent 沒有回覆或連線中斷，顯示提示",
         DiagnosticEvent.AgentConfiguration => "調整 Agent 工作階段設定", DiagnosticEvent.AgentWorkspace => "Agent 工作區狀態變化", DiagnosticEvent.McpTool => "收到 MCP 工具呼叫",
         DiagnosticEvent.LogExported => "疑難排解記錄已儲存成 TXT", DiagnosticEvent.LogExportFailed => "疑難排解記錄儲存失敗",
-        DiagnosticEvent.CaptureVisibility => "截圖與錄影隱藏狀態", _ => code.ToString()
+        DiagnosticEvent.CaptureVisibility => "截圖與錄影隱藏狀態", DiagnosticEvent.RenderingReady => "視窗繪圖方式", _ => code.ToString()
     };
 }

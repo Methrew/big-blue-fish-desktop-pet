@@ -132,6 +132,7 @@ internal static partial class CompanionNative
     }
 
     // ---- Drawing surface ----
+    // With Metal (繪圖方式 Metal, or where OpenGL cannot start; Program.RenderingModes puts OpenGL first since 1.1.5-tw.3),
     // Avalonia.Native (12.1.4) draws a window into a CAMetalLayer whose drawableSize is set to the view's pixel size only
     // when a frame is drawn on the main thread (AvnMetalRenderTarget.BeginDrawing); frames its render thread draws after a
     // resize keep the earlier size, and the layer (contentsGravity resize) shows that surface stretched over the window
@@ -152,6 +153,82 @@ internal static partial class CompanionNative
         }
         return null;
     }
+
+    // --test-mode only: with OpenGL (and software drawing) AvnView's layer is a plain CALayer whose contents are the
+    // IOSurface of the last frame shown (Avalonia.Native's IOSurfaceRenderTarget); its size and the view's, in pixels, as
+    // Surface gives them for Metal. Null when the layer holds no IOSurface.
+    internal static (CGPoint Contents, int Width, int Height)? ContentsSurface(Avalonia.Controls.TopLevel topLevel)
+    {
+        IntPtr window = WindowOf(topLevel.TryGetPlatformHandle()?.Handle ?? IntPtr.Zero), content = Send(window, "contentView"), surfaceClass = Class("IOSurface");
+        if (content == IntPtr.Zero || surfaceClass == IntPtr.Zero) return null;
+        IntPtr subviews = Send(content, "subviews"); long count = subviews == IntPtr.Zero ? 0 : (long)Send(subviews, "count");
+        for (long i = 0; i <= count; i++)
+        {
+            IntPtr view = i == count ? content : objc_msgSend_index(subviews, Selector("objectAtIndex:"), (nuint)i), layer = Send(view, "layer");
+            IntPtr contents = layer == IntPtr.Zero ? IntPtr.Zero : Send(layer, "contents");
+            if (contents == IntPtr.Zero || !SendBool(contents, "isKindOfClass:", surfaceClass)) continue;
+            var bounds = SendRect(view, "bounds"); double scale = objc_msgSend_double(window, Selector("backingScaleFactor"));
+            return (new CGPoint { X = objc_msgSend_nint(contents, Selector("width")), Y = objc_msgSend_nint(contents, Selector("height")) },
+                (int)(bounds.Width * scale), (int)(bounds.Height * scale));
+        }
+        return null;
+    }
+
+    // How Avalonia actually draws the window, for the log (Program.Rendering asks; Avalonia may fall back). First the
+    // graphics backend Avalonia registered (internal API, read by reflection: MetalPlatformGraphics, or
+    // AvaloniaNativeGlPlatformGraphics, or none for the software framebuffer), as with OpenGL and with software rendering
+    // the window's layer is a plain CALayer either way (seen 2026-11-30; Avalonia.Native draws OpenGL into an IOSurface,
+    // not a CAOpenGLLayer). If that cannot be read, the layer: "metal" for a CAMetalLayer, else "other" (OpenGL or
+    // software, which the layer cannot tell apart).
+    internal static string SurfaceKind(Avalonia.Controls.TopLevel topLevel)
+    {
+        try
+        {
+            var avalonia = typeof(Avalonia.AvaloniaObject).Assembly;
+            const System.Reflection.BindingFlags anyStatic = System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static;
+            object? locator = avalonia.GetType("Avalonia.AvaloniaLocator")?.GetProperty("Current", anyStatic)?.GetValue(null);
+            if (locator != null && avalonia.GetType("Avalonia.Platform.IPlatformGraphics") is { } graphicsType
+                && locator.GetType().GetMethod("GetService", [typeof(Type)]) is { } getService)
+            {
+                string? name = getService.Invoke(locator, [graphicsType])?.GetType().Name;
+                return name == null ? "software" : name.Contains("Metal", StringComparison.Ordinal) ? "metal" : name.Contains("Gl", StringComparison.Ordinal) ? "opengl" : "other";
+            }
+        }
+        catch (Exception error) when (error is System.Reflection.TargetInvocationException or MemberAccessException or InvalidOperationException) { }
+        IntPtr window = WindowOf(topLevel.TryGetPlatformHandle()?.Handle ?? IntPtr.Zero), content = Send(window, "contentView");
+        if (content == IntPtr.Zero) return "other";
+        IntPtr subviews = Send(content, "subviews"); long count = subviews == IntPtr.Zero ? 0 : (long)Send(subviews, "count");
+        IntPtr metal = Class("CAMetalLayer");
+        for (long i = 0; i <= count; i++)
+        {
+            IntPtr view = i == count ? content : objc_msgSend_index(subviews, Selector("objectAtIndex:"), (nuint)i), layer = Send(view, "layer");
+            if (layer != IntPtr.Zero && metal != IntPtr.Zero && SendBool(layer, "isKindOfClass:", metal)) return "metal";
+        }
+        return "other";
+    }
+
+    // --test-mode only (test-status.json): the classes of the layers SurfaceKind looks at, and of their sublayers.
+    internal static string SurfaceClasses(Avalonia.Controls.TopLevel topLevel)
+    {
+        IntPtr window = WindowOf(topLevel.TryGetPlatformHandle()?.Handle ?? IntPtr.Zero), content = Send(window, "contentView");
+        if (content == IntPtr.Zero) return "";
+        var names = new List<string>();
+        void Add(IntPtr layer, int depth)
+        {
+            if (layer == IntPtr.Zero || depth > 3) return;
+            names.Add(new string('>', depth) + Marshal.PtrToStringUTF8(object_getClassName(layer)));
+            IntPtr sublayers = Send(layer, "sublayers"); long n = sublayers == IntPtr.Zero ? 0 : (long)Send(sublayers, "count");
+            for (long j = 0; j < n; j++) Add(objc_msgSend_index(sublayers, Selector("objectAtIndex:"), (nuint)j), depth + 1);
+        }
+        IntPtr subviews = Send(content, "subviews"); long count = subviews == IntPtr.Zero ? 0 : (long)Send(subviews, "count");
+        for (long i = 0; i <= count; i++)
+        {
+            IntPtr view = i == count ? content : objc_msgSend_index(subviews, Selector("objectAtIndex:"), (nuint)i);
+            names.Add(Marshal.PtrToStringUTF8(object_getClassName(view)) ?? "?"); Add(Send(view, "layer"), 1);
+        }
+        return string.Join(",", names);
+    }
+    [DllImport(Objc)] static extern IntPtr object_getClassName(IntPtr instance);
 
     // Whether the window's surface had a size other than the window's; then its layer is marked for display, so AppKit
     // draws the next frame on the main thread, which gives the surface the window's size.

@@ -35,6 +35,12 @@ def run(*command, **kwargs):
     return subprocess.check_output(command, stderr=subprocess.STDOUT, **kwargs)
 
 
+# The runs check the drawing the app picks from its preferences (Program.RenderingModes: OpenGL, then Metal, by default):
+# BIGBLUEFISH_RENDERING, which would force one, is removed from every launch, and the Metal run asks for Metal through
+# preferences.json, as the setting saves it.
+host_env = {k: v for k, v in os.environ.items() if k != "BIGBLUEFISH_RENDERING"}
+
+
 info = plistlib.loads((app / "Contents/Info.plist").read_bytes())
 expected_version = ET.parse(pathlib.Path(__file__).resolve().parents[1] / "Version.props").findtext(".//Version")
 check(info["CFBundleShortVersionString"] == expected_version.split("-")[0], "bundle product version")
@@ -121,7 +127,7 @@ with tempfile.TemporaryDirectory(prefix="bbf-macos-verify-") as temporary:
     (data / "preferences.json").write_text(json.dumps({"ModelEnabled": False, "PublicInfo": False,
         "CheckUpdatesOnStartup": False, "HideOnFullscreen": False, "Left": 300, "Top": 250, **standard_agent}))
     (data / "model-selection.json").write_text('{"Source":"none"}')
-    env = {**os.environ, "BIGBLUEFISH_DATA": str(data), "DOTNET_ROOT": "/nonexistent",
+    env = {**host_env, "BIGBLUEFISH_DATA": str(data), "DOTNET_ROOT": "/nonexistent",
            "DOTNET_MULTILEVEL_LOOKUP": "0", "DYLD_LIBRARY_PATH": "", "DYLD_FALLBACK_LIBRARY_PATH": ""}
     with (args.output / "app.log").open("w") as log:
         process = subprocess.Popen([str(payload / "BigBlueFish.Mac"), "--test-mode"], env=env,
@@ -146,6 +152,17 @@ with tempfile.TemporaryDirectory(prefix="bbf-macos-verify-") as temporary:
             check(status["McpAvailable"] == (args.edition == "Standard"), "running edition matches package")
             expected = "GPU VP9 + alpha" if hardware_vp9() else "CPU VP9 + alpha (24 fps)"
             check(status.get("animationBackend") == expected, "animation plays " + expected + " (VideoToolbox VP9: " + str(hardware_vp9()) + ")")
+            # "<asked>/<got>|<layer classes>": the window reports its drawing once it has its layer (MacPetWindow.cs).
+            deadline = time.monotonic() + 10
+            while "/" not in status.get("rendering", "") and time.monotonic() < deadline:
+                time.sleep(.25)
+                try:
+                    status = json.loads((data / "test-status.json").read_text(encoding="utf-8"))
+                except (FileNotFoundError, json.JSONDecodeError):
+                    pass
+            # Required, not skipped: OpenGL starts on the Apple Silicon Macs this has run on (M4 on macOS 27, M3 Max on
+            # macOS 15), and a package whose windows fall back to Metal is not the one users are meant to get.
+            check(status.get("rendering", "").split("|")[0] == "default/opengl", "the windows draw through OpenGL by default: " + status.get("rendering", ""))
             (data / "test-command.txt").write_text("render")
             deadline = time.monotonic() + 10
             while not (data / "pet.png").exists() and time.monotonic() < deadline:
@@ -185,25 +202,35 @@ with tempfile.TemporaryDirectory(prefix="bbf-macos-verify-") as temporary:
                 ok = command("surface " + name)
                 return json.loads((data / name).read_text(encoding="utf-8")) if ok else {}
 
-            # A bubble whose Metal surface kept an earlier size (frames drawn off the main thread after a resize) shows its
-            # text stretched with the last lines cut off, and Avalonia leaves it so while the bubble does not change; the
-            # app finds it once the bubble's size has held and has it drawn again (KeepSurfacePlatform in MacPetWindow.cs).
+            # With OpenGL, the default, Avalonia sizes each frame's surface from the window at once: the bubble's layer shows
+            # an IOSurface of its window's size, also once the bubble has grown (the Metal repair is checked in its own run).
             time.sleep(.5)
-            settled = surface("surface-settled.json")
-            command("surface-check off")
-            command("surface-shrink")
-            shrunk = surface("surface-shrunk.json")
+            shown = surface("surface-opengl.json")
+            check(shown.get("kind") == "iosurface" and shown["drawableWidth"] == shown["width"] and shown["drawableHeight"] == shown["height"],
+                  "the bubble's OpenGL surface matches its window")
+            longer = "主人，這段比較長的話會讓氣泡一行一行長高，" * 4
+            (data / "test-command.txt").write_text("bubble " + longer, encoding="utf-8")
+            deadline = time.monotonic() + 20
+            while time.monotonic() < deadline:
+                try:
+                    if json.loads((data / "test-status.json").read_text(encoding="utf-8"))["text"] == longer:
+                        break
+                except (FileNotFoundError, json.JSONDecodeError):
+                    pass
+                time.sleep(.25)
             time.sleep(1)
-            left = surface("surface-left.json")
-            command("surface-check on")
+            grown = surface("surface-opengl-grown.json")
+            check(grown.get("kind") == "iosurface" and grown["height"] > shown["height"]
+                  and grown["drawableWidth"] == grown["width"] and grown["drawableHeight"] == grown["height"],
+                  "the grown bubble's OpenGL surface matches its window")
+            # 設定 › 桌寵與顯示 names the drawing in use under 繪圖方式.
+            command("settings-page 桌寵與顯示", 15)
             time.sleep(.5)
-            repaired = surface("surface-repaired.json")
-            stale = lambda s: s.get("found") and s["drawableHeight"] < s["height"] - 1
-            check(settled.get("found") and settled["drawableWidth"] == settled["width"] and settled["drawableHeight"] == settled["height"],
-                  "the bubble's Metal surface matches its window")
-            check(stale(shrunk) and stale(left), "a stale bubble surface stays stale without the repair (the failure it guards against)")
-            check(repaired.get("found") and repaired["drawableHeight"] == repaired["height"] and repaired["drawableWidth"] == repaired["width"],
-                  "the app draws a stale bubble surface again at the window's size")
+            shown_texts = json.loads((data / "settings-display.json").read_text(encoding="utf-8")) if command("texts · 設定 settings-display.json") else []
+            texts = [item.get("text") or "" for item in shown_texts]
+            check("繪圖方式" in texts and "OpenGL（預設）" in texts and any("目前實際使用：OpenGL。" in t for t in texts),
+                  "the settings offer 繪圖方式 with OpenGL as the default, and say OpenGL is in use")
+            command("close-settings")
             # The screen reader answers in JSON, Accessibility granted or not, and never prompts without --prompt.
             screen = json.loads(subprocess.run([str(payload / "runtime/BigBlueFish.MacScreen"), "find", "windows"], stdout=subprocess.PIPE, check=True, timeout=30).stdout)
             check(isinstance(screen.get("trusted"), bool) and len(screen.get("displays", [])) > 0 and isinstance(screen.get("windows"), list),
@@ -248,6 +275,77 @@ with tempfile.TemporaryDirectory(prefix="bbf-macos-verify-") as temporary:
                 except subprocess.TimeoutExpired:
                     process.kill()
                     process.wait()
+# 繪圖方式 Metal (or a Mac where OpenGL cannot start): Avalonia.Native 12.1.4 sizes a CAMetalLayer's drawable only when a
+# frame is drawn on the main thread, so a bubble whose frames the render thread drew after a resize kept an earlier size,
+# its text stretched with the last lines cut off, and Avalonia leaves it so while the bubble does not change; the app finds
+# it once the bubble's size has held and has it drawn again (KeepSurfacePlatform in MacPetWindow.cs). Metal is asked for as
+# the setting saves it (Program.StoredRendering); every Apple Silicon Mac has Metal, so a run that ends up elsewhere fails.
+with tempfile.TemporaryDirectory(prefix="bbf-macos-metal-") as temporary:
+    data = pathlib.Path(temporary)  # command() and surface() above read the data folder of this run
+    (data / "preferences.json").write_text(json.dumps({"ModelEnabled": False, "PublicInfo": False,
+        "CheckUpdatesOnStartup": False, "HideOnFullscreen": False, "Left": 300, "Top": 250, "MacRendering": "metal"}))
+    (data / "model-selection.json").write_text('{"Source":"none"}')
+    env = {**host_env, "BIGBLUEFISH_DATA": str(data), "DOTNET_ROOT": "/nonexistent",
+           "DOTNET_MULTILEVEL_LOOKUP": "0", "DYLD_LIBRARY_PATH": "", "DYLD_FALLBACK_LIBRARY_PATH": ""}
+
+    def metal_status(condition, timeout):
+        deadline = time.monotonic() + timeout
+        current = {}
+        while time.monotonic() < deadline:
+            if process.poll() is not None:
+                raise RuntimeError("application exited: " + (args.output / "metal.log").read_text())
+            try:
+                current = json.loads((data / "test-status.json").read_text(encoding="utf-8"))
+                if condition(current):
+                    break
+            except (FileNotFoundError, json.JSONDecodeError):
+                pass
+            time.sleep(.25)
+        return current
+
+    with (args.output / "metal.log").open("w") as log:
+        process = subprocess.Popen([str(payload / "BigBlueFish.Mac"), "--test-mode"], env=env, stdout=log, stderr=subprocess.STDOUT)
+        try:
+            status = metal_status(lambda s: s["phase"] != "Startup" and s["frames"] > 3 and "/" in s.get("rendering", ""), 60)
+            (args.output / "metal-status.json").write_text(json.dumps(status, indent=2, ensure_ascii=False), encoding="utf-8")
+            drawing = status.get("rendering", "").split("|")[0]
+            check(drawing == "metal/metal", "繪圖方式 Metal saved in the preferences draws through Metal: " + drawing)
+            (data / "test-command.txt").write_text("bubble 主人，我们一起干杯吧！", encoding="utf-8")
+            status = metal_status(lambda s: s["text"] == "主人，我們一起乾杯吧！" and s["bubbleVisible"], 10)
+            check(status.get("bubbleVisible"), "a bubble shows under Metal")
+            time.sleep(.5)
+            settled = surface("surface-settled.json")
+            command("surface-check off")
+            command("surface-shrink")
+            shrunk = surface("surface-shrunk.json")
+            time.sleep(1)
+            left = surface("surface-left.json")
+            command("surface-check on")
+            time.sleep(.5)
+            repaired = surface("surface-repaired.json")
+            stale = lambda s: s.get("found") and s["drawableHeight"] < s["height"] - 1
+            check(settled.get("found") and settled["drawableWidth"] == settled["width"] and settled["drawableHeight"] == settled["height"],
+                  "the bubble's Metal surface matches its window")
+            check(stale(shrunk) and stale(left), "a stale bubble surface stays stale without the repair (the failure it guards against)")
+            check(repaired.get("found") and repaired["drawableHeight"] == repaired["height"] and repaired["drawableWidth"] == repaired["width"],
+                  "the app draws a stale bubble surface again at the window's size")
+            command("settings-page 桌寵與顯示", 15)
+            time.sleep(.5)
+            shown_texts = json.loads((data / "settings-metal.json").read_text(encoding="utf-8")) if command("texts · 設定 settings-metal.json") else []
+            texts = [item.get("text") or "" for item in shown_texts]
+            check("Metal" in texts and any("目前實際使用：Metal。" in t for t in texts), "the settings show Metal chosen and in use")
+            command("close-settings")
+            (data / "test-command.txt").write_text("exit")
+            process.wait(timeout=15)
+            check(process.returncode == 0, "application drawing through Metal exits normally")
+        finally:
+            if process.poll() is None:
+                process.terminate()
+                try:
+                    process.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait()
 # The menu's speech test with a remote model whose server refuses the connection: the fish says why nothing came, as the
 # weather does; Windows 11 and macOS left her silent (2026-11-22). Nothing listens on the port, so nothing is sent, and the
 # foreground is not read; the proxy variables are left out, so the request cannot go to a proxy instead.
@@ -260,7 +358,7 @@ with tempfile.TemporaryDirectory(prefix="bbf-macos-remote-") as temporary:
         "CheckUpdatesOnStartup": False, "HideOnFullscreen": False, "Left": 300, "Top": 250,
         "ModelSource": "Remote", "RemoteUrl": f"http://127.0.0.1:{unused}"}))
     (data / "model-selection.json").write_text('{"Source":"none"}')
-    env = {**{k: v for k, v in os.environ.items() if not k.lower().endswith("_proxy")}, "BIGBLUEFISH_DATA": str(data), "DOTNET_ROOT": "/nonexistent",
+    env = {**{k: v for k, v in os.environ.items() if not k.lower().endswith("_proxy") and k != "BIGBLUEFISH_RENDERING"}, "BIGBLUEFISH_DATA": str(data), "DOTNET_ROOT": "/nonexistent",
            "DOTNET_MULTILEVEL_LOOKUP": "0", "DYLD_LIBRARY_PATH": "", "DYLD_FALLBACK_LIBRARY_PATH": ""}
     refused = f"主人，無法連線遠端模型：伺服器拒絕連線（127.0.0.1:{unused}），請確認伺服器正在執行，並檢查網址和連接埠。"
 
@@ -315,7 +413,7 @@ if args.edition == "Standard":
         (data / "preferences.json").write_text(json.dumps({"ModelEnabled": False, "PublicInfo": False, "CheckUpdatesOnStartup": False,
             "HideOnFullscreen": False, "Left": 300, "Top": 250, "StopModelOnBattery": True, "AgentEnabled": True, "AgentDailySpeech": True}))
         (data / "model-selection.json").write_text('{"Source":"none"}')
-        env = {**os.environ, "BIGBLUEFISH_DATA": str(data), "DOTNET_ROOT": "/nonexistent",
+        env = {**host_env, "BIGBLUEFISH_DATA": str(data), "DOTNET_ROOT": "/nonexistent",
                "DOTNET_MULTILEVEL_LOOKUP": "0", "DYLD_LIBRARY_PATH": "", "DYLD_FALLBACK_LIBRARY_PATH": ""}
         paused_status = "使用電池 · Agent 已暫停"
         paused_notice = "Agent 已依供電設定暫停，接上電源後再交給 Agent"

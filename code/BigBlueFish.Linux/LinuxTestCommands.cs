@@ -15,12 +15,15 @@ namespace BigBlueFish.Windows;
 internal sealed partial class LinuxPetWindow
 {
     DateTime nextTestStatus;
+    // macOS: "<asked>/<got>", the drawing Program asked Avalonia for and the one the pet window got; in test mode it goes
+    // on with "|" and the classes of the window's views and their layers (MacPetWindow.cs).
+    string renderingStatus = "";
     async Task TestCommands()
     {
         if (!App.Args.Contains("--test-mode")) return;
         if (DateTime.UtcNow >= nextTestStatus) {
             nextTestStatus = DateTime.UtcNow.AddSeconds(1);
-            File.WriteAllText("test-status.json", JsonSerializer.Serialize(new { version = typeof(LinuxPetWindow).Assembly.GetName().Version!.ToString(3), currentAction, phase, frames = player.Frames, animationSeconds=player.PositionSeconds, animationBackend=player.Backend, player.LastReadMs, player.LastUiMs, player.LastCopyMs, player.LastShapeMs, text = bubbleText.Text, bubbleVisible = bubbleWindow.IsVisible, Puppet, McpAvailable, agentPipe = TestAgentPipe, agentStatus = TestAgentStatus, visible = IsVisible, hidden, fullscreenHidden, modelPid = brain.RunnerPid, modelBusy = brain.Busy, modelStatus = brain.Status, generating, settingsOpen = settings != null, Position.X, Position.Y }));
+            File.WriteAllText("test-status.json", JsonSerializer.Serialize(new { version = typeof(LinuxPetWindow).Assembly.GetName().Version!.ToString(3), currentAction, phase, frames = player.Frames, animationSeconds=player.PositionSeconds, animationBackend=player.Backend, player.LastReadMs, player.LastUiMs, player.LastCopyMs, player.LastShapeMs, text = bubbleText.Text, bubbleVisible = bubbleWindow.IsVisible, Puppet, McpAvailable, agentPipe = TestAgentPipe, agentStatus = TestAgentStatus, visible = IsVisible, hidden, fullscreenHidden, modelPid = brain.RunnerPid, modelBusy = brain.Busy, modelStatus = brain.Status, generating, settingsOpen = settings != null, Position.X, Position.Y, rendering = renderingStatus }));
         }
         if (!File.Exists("test-command.txt")) return;
         string command = File.ReadAllText("test-command.txt").Trim(); File.Delete("test-command.txt");
@@ -97,15 +100,17 @@ internal sealed partial class LinuxPetWindow
                     (cloudModelsListed ?? throw new InvalidOperationException("the model page is not open"))(argument.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Select(id => new CloudModelInfo(id, id)).ToList()); break;
                 case "bubble" when space > 0: ShowText(command[7..], true); break;
 #if COMPANION_MAC
-                // surface [input] <file.json>: the drawing surface of the bubble (or the input box) next to its window (pixels);
-                // surface-shrink [input] halves the surface's height and surface-grow [input] makes it half as high again, as a
-                // stale resize leaves it after the window grew or shrank; surface-check on|off switches the repair for both
-                // (KeepSurfacePlatform in MacPetWindow.cs).
+                // surface [input] <file.json>: the drawing surface of the bubble (or the input box) next to its window (pixels):
+                // kind "metal" (the CAMetalLayer's drawable) or "iosurface" (OpenGL or software drawing: the IOSurface the
+                // layer shows); surface-shrink [input] halves a Metal surface's height and surface-grow [input] makes it half
+                // as high again, as a stale resize leaves it after the window grew or shrank; surface-check on|off switches the
+                // repair for both (KeepSurfacePlatform in MacPetWindow.cs).
                 case "surface":
                     var (surfaceOf, surfaceFile) = argument.StartsWith("input ", StringComparison.Ordinal) ? (SurfaceWindow("input"), argument[6..].Trim()) : (bubbleWindow, argument);
                     if (Path.GetFileName(surfaceFile) != surfaceFile || !surfaceFile.EndsWith(".json", StringComparison.OrdinalIgnoreCase)) throw new ArgumentException("a .json file name in the data folder expected: " + surfaceFile);
-                    var surface = CompanionNative.Surface(surfaceOf);
-                    File.WriteAllText(surfaceFile, JsonSerializer.Serialize(new { visible = surfaceOf.IsVisible, found = surface != null,
+                    var surface = CompanionNative.Surface(surfaceOf) is { } metal ? (Kind: "metal", metal.Drawable, metal.Width, metal.Height)
+                        : CompanionNative.ContentsSurface(surfaceOf) is { } onLayer ? (Kind: "iosurface", Drawable: onLayer.Contents, onLayer.Width, onLayer.Height) : default((string Kind, CompanionNative.CGPoint Drawable, int Width, int Height)?);
+                    File.WriteAllText(surfaceFile, JsonSerializer.Serialize(new { visible = surfaceOf.IsVisible, found = surface != null, kind = surface?.Kind,
                         drawableWidth = surface?.Drawable.X, drawableHeight = surface?.Drawable.Y, width = surface?.Width, height = surface?.Height,
                         windowWidth = surfaceOf.Width, windowHeight = surfaceOf.Height }, Readable)); break;
                 case "surface-shrink": if (!CompanionNative.ResizeSurfaceForTest(SurfaceWindow(argument), .5)) throw new InvalidOperationException("the window has no Metal surface"); break;
